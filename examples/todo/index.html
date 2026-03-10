@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuacktimeDB Todo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; min-height: 100vh; background: #0f172a; color: #e2e8f0; display: flex; flex-direction: column; align-items: center; padding: 3rem 1rem; }
+    .card { background: #1e293b; border-radius: 1rem; padding: 2rem; width: 100%; max-width: 520px; border: 1px solid #334155; }
+    h1 { font-size: 1.75rem; color: #38bdf8; margin-bottom: 0.25rem; }
+    .subtitle { color: #64748b; font-size: 0.875rem; margin-bottom: 1.5rem; }
+    .add-row { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
+    input[type=text] { flex: 1; background: #0f172a; border: 1px solid #334155; color: #e2e8f0; padding: 0.6rem 1rem; border-radius: 0.5rem; font-size: 0.95rem; outline: none; }
+    input[type=text]:focus { border-color: #38bdf8; }
+    button { background: #0284c7; color: white; border: none; padding: 0.6rem 1.25rem; border-radius: 0.5rem; cursor: pointer; font-size: 0.95rem; white-space: nowrap; }
+    button:hover { background: #0369a1; }
+    button.danger { background: #991b1b; }
+    button.danger:hover { background: #7f1d1d; }
+    button.ghost { background: transparent; color: #64748b; padding: 0.4rem 0.75rem; font-size: 0.8rem; }
+    button.ghost:hover { color: #e2e8f0; background: #334155; }
+    #todo-list { display: flex; flex-direction: column; gap: 0.5rem; }
+    .todo { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0.75rem; border-radius: 0.5rem; background: #0f172a; border: 1px solid #1e293b; }
+    .todo.completed .todo-text { text-decoration: line-through; color: #475569; }
+    .todo-text { flex: 1; font-size: 0.95rem; word-break: break-word; }
+    .todo input[type=checkbox] { width: 18px; height: 18px; accent-color: #0284c7; cursor: pointer; }
+    .footer { margin-top: 1rem; display: flex; align-items: center; justify-content: space-between; font-size: 0.8rem; color: #475569; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block; margin-right: 0.4rem; }
+    .status-dot.connected { background: #22c55e; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🦆 QuacktimeDB Todo</h1>
+    <p class="subtitle"><span class="status-dot" id="dot"></span><span id="status-text">Connecting…</span></p>
+    <div class="add-row">
+      <input type="text" id="new-todo" placeholder="What needs to be done?" maxlength="200" />
+      <button id="add-btn">Add</button>
+    </div>
+    <div id="todo-list"></div>
+    <div class="footer">
+      <span id="count">0 items left</span>
+      <button class="ghost" id="clear-btn">Clear completed</button>
+    </div>
+  </div>
+
+<script>
+const WS_URL = 'ws://localhost:3000/v1/subscribe';
+const TOKEN_KEY = 'quacktimedb_todo_token';
+
+let ws, myIdentity;
+let requestId = 1;
+const todosMap = new Map();
+
+connect();
+
+function connect() {
+  ws = new WebSocket(WS_URL);
+
+  ws.addEventListener('open', () => {
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if (saved) ws.send(JSON.stringify({ type: 'identity_token', token: saved }));
+  });
+
+  ws.addEventListener('message', event => {
+    const msg = JSON.parse(event.data);
+    switch (msg.type) {
+      case 'identity_token':
+        myIdentity = msg.identity;
+        localStorage.setItem(TOKEN_KEY, msg.token);
+        setStatus(true);
+        subscribe();
+        break;
+      case 'initial_subscription':
+        applyTables(msg.database_update.tables);
+        break;
+      case 'transaction_update':
+        applyTables(msg.database_update.tables);
+        break;
+    }
+  });
+
+  ws.addEventListener('close', () => setStatus(false));
+  ws.addEventListener('error', () => setStatus(false));
+}
+
+function setStatus(connected) {
+  document.getElementById('dot').className = 'status-dot' + (connected ? ' connected' : '');
+  document.getElementById('status-text').textContent = connected ? 'Connected' : 'Disconnected';
+}
+
+function subscribe() {
+  ws.send(JSON.stringify({
+    type: 'subscribe',
+    query_strings: ['SELECT * FROM todos ORDER BY created_at ASC'],
+    request_id: requestId++,
+  }));
+}
+
+function applyTables(tables) {
+  for (const t of tables) {
+    if (t.table_name !== 'todos') continue;
+    for (const row of (t.deletes || [])) todosMap.delete(String(row.id));
+    for (const row of (t.inserts || [])) todosMap.set(String(row.id), row);
+  }
+  renderList();
+}
+
+function renderList() {
+  const list = document.getElementById('todo-list');
+  list.innerHTML = '';
+  let remaining = 0;
+  for (const todo of todosMap.values()) {
+    if (!todo.completed) remaining++;
+    const div = document.createElement('div');
+    div.className = 'todo' + (todo.completed ? ' completed' : '');
+    div.innerHTML = `
+      <input type="checkbox" ${todo.completed ? 'checked' : ''} data-id="${todo.id}" />
+      <span class="todo-text">${escapeHtml(todo.text)}</span>
+      <button class="ghost danger" data-del="${todo.id}">✕</button>
+    `;
+    list.appendChild(div);
+  }
+  document.getElementById('count').textContent = `${remaining} item${remaining !== 1 ? 's' : ''} left`;
+}
+
+// ─── Actions ──────────────────────────────────────────────────────────────────
+document.getElementById('add-btn').addEventListener('click', addTodo);
+document.getElementById('new-todo').addEventListener('keydown', e => { if (e.key === 'Enter') addTodo(); });
+document.getElementById('clear-btn').addEventListener('click', () => call('clear_completed', []));
+
+document.getElementById('todo-list').addEventListener('change', e => {
+  const cb = e.target.closest('input[type=checkbox]');
+  if (cb) call('toggle_todo', [Number(cb.dataset.id)]);
+});
+
+document.getElementById('todo-list').addEventListener('click', e => {
+  const btn = e.target.closest('[data-del]');
+  if (btn) call('delete_todo', [Number(btn.dataset.del)]);
+});
+
+function addTodo() {
+  const input = document.getElementById('new-todo');
+  const text = input.value.trim();
+  if (!text) return;
+  call('add_todo', [text]);
+  input.value = '';
+}
+
+function call(reducer, args) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'call_reducer', reducer, args, request_id: requestId++ }));
+}
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>
