@@ -1,0 +1,34 @@
+{
+  "name": "quacktimedb",
+  "version": "0.1.0",
+  "description": "A relational database that is also a server — powered by DuckDB + DuckLake",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "quacktimedb": "dist/bin/quacktimedb.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./sdk": "./dist/sdk/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/bin/quacktimedb.js",
+    "dev": "tsx src/bin/quacktimedb.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.0-r.1",
+    "@fastify/websocket": "^11.0.0",
+    "fastify": "^5.2.0",
+    "uuid": "^11.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/uuid": "^10.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

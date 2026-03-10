@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuacktimeDB Chat</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #0f172a; color: #e2e8f0; }
+    header { background: #1e293b; padding: 1rem 1.5rem; display: flex; align-items: center; gap: 1rem; border-bottom: 1px solid #334155; }
+    header h1 { font-size: 1.2rem; color: #38bdf8; }
+    .status { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
+    .status.connected { background: #22c55e; }
+    #identity { font-size: 0.75rem; color: #64748b; }
+    .layout { display: flex; flex: 1; overflow: hidden; }
+    #sidebar { width: 200px; background: #1e293b; padding: 1rem; border-right: 1px solid #334155; overflow-y: auto; }
+    #sidebar h2 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.1em; color: #64748b; margin-bottom: 0.75rem; }
+    .user { padding: 0.4rem 0.5rem; border-radius: 0.375rem; font-size: 0.875rem; display: flex; align-items: center; gap: 0.5rem; }
+    .user-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; }
+    #chat { flex: 1; display: flex; flex-direction: column; }
+    #messages { flex: 1; overflow-y: auto; padding: 1rem 1.5rem; display: flex; flex-direction: column; gap: 0.5rem; }
+    .message { background: #1e293b; border-radius: 0.5rem; padding: 0.5rem 1rem; max-width: 70%; word-break: break-word; }
+    .message .meta { font-size: 0.7rem; color: #64748b; margin-bottom: 0.2rem; }
+    .message.mine { align-self: flex-end; background: #0369a1; }
+    .message.mine .meta { color: #bae6fd; }
+    #input-area { padding: 1rem 1.5rem; border-top: 1px solid #334155; display: flex; gap: 0.5rem; }
+    #msg-input { flex: 1; background: #1e293b; border: 1px solid #334155; color: #e2e8f0; padding: 0.6rem 1rem; border-radius: 0.5rem; font-size: 0.95rem; outline: none; }
+    #msg-input:focus { border-color: #38bdf8; }
+    button { background: #0284c7; color: white; border: none; padding: 0.6rem 1.25rem; border-radius: 0.5rem; cursor: pointer; font-size: 0.95rem; }
+    button:hover { background: #0369a1; }
+    #name-form { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 10; }
+    #name-form div { background: #1e293b; padding: 2rem; border-radius: 1rem; display: flex; flex-direction: column; gap: 1rem; min-width: 320px; border: 1px solid #334155; }
+    #name-form h2 { color: #38bdf8; }
+    #name-form input { background: #0f172a; border: 1px solid #334155; color: #e2e8f0; padding: 0.6rem 1rem; border-radius: 0.5rem; font-size: 1rem; outline: none; }
+  </style>
+</head>
+<body>
+  <div id="name-form">
+    <div>
+      <h2>🦆 QuacktimeDB Chat</h2>
+      <p style="color:#94a3b8;font-size:0.875rem">Choose a username to join the chat</p>
+      <input id="username-input" type="text" placeholder="Your username" maxlength="32" autofocus />
+      <button id="join-btn">Join Chat</button>
+    </div>
+  </div>
+
+  <header>
+    <div class="status" id="status-dot"></div>
+    <h1>🦆 QuacktimeDB Chat</h1>
+    <span id="identity"></span>
+  </header>
+
+  <div class="layout">
+    <div id="sidebar">
+      <h2>Online</h2>
+      <div id="user-list"></div>
+    </div>
+    <div id="chat">
+      <div id="messages"></div>
+      <div id="input-area">
+        <input id="msg-input" type="text" placeholder="Type a message…" maxlength="500" disabled />
+        <button id="send-btn" disabled>Send</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const WS_URL = 'ws://localhost:3000/v1/subscribe';
+const TOKEN_KEY = 'quacktimedb_token';
+
+let ws, myIdentity, myToken;
+const messageSet = new Set();
+
+// ─── Name form ────────────────────────────────────────────────────────────────
+document.getElementById('join-btn').addEventListener('click', joinChat);
+document.getElementById('username-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') joinChat();
+});
+
+function joinChat() {
+  const username = document.getElementById('username-input').value.trim();
+  if (!username) return;
+  document.getElementById('name-form').style.display = 'none';
+  connect(username);
+}
+
+// ─── WebSocket ────────────────────────────────────────────────────────────────
+function connect(username) {
+  ws = new WebSocket(WS_URL);
+  let requestId = 1;
+
+  ws.addEventListener('open', () => {
+    document.getElementById('status-dot').classList.add('connected');
+    // Restore token if we have one
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if (saved) {
+      ws.send(JSON.stringify({ type: 'identity_token', token: saved }));
+    }
+  });
+
+  ws.addEventListener('message', event => {
+    const msg = JSON.parse(event.data);
+    switch (msg.type) {
+      case 'identity_token':
+        myIdentity = msg.identity;
+        myToken = msg.token;
+        localStorage.setItem(TOKEN_KEY, myToken);
+        document.getElementById('identity').textContent = `id: ${myIdentity.slice(0, 8)}…`;
+        // Set name then subscribe
+        ws.send(JSON.stringify({ type: 'call_reducer', reducer: 'set_name', args: [username], request_id: requestId++ }));
+        subscribe(requestId++);
+        enableInput();
+        break;
+
+      case 'initial_subscription':
+        applyTables(msg.database_update.tables);
+        break;
+
+      case 'transaction_update':
+        applyTables(msg.database_update.tables);
+        break;
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    document.getElementById('status-dot').classList.remove('connected');
+    document.getElementById('msg-input').disabled = true;
+    document.getElementById('send-btn').disabled = true;
+  });
+
+  function subscribe(reqId) {
+    ws.send(JSON.stringify({
+      type: 'subscribe',
+      query_strings: [
+        'SELECT * FROM messages ORDER BY sent_at ASC',
+        'SELECT * FROM users WHERE online = true',
+      ],
+      request_id: reqId,
+    }));
+  }
+}
+
+// ─── Rendering ─────────────────────────────────────────────────────────────────
+function applyTables(tables) {
+  for (const t of tables) {
+    if (t.table_name === 'messages') renderMessages(t.inserts, t.deletes);
+    if (t.table_name === 'users') renderUsers(t.inserts, t.deletes);
+  }
+}
+
+const usersOnline = new Map();
+
+function renderMessages(inserts, deletes) {
+  const container = document.getElementById('messages');
+  // Remove deletes
+  for (const row of (deletes || [])) {
+    document.getElementById(`msg-${row.id}`)?.remove();
+    messageSet.delete(String(row.id));
+  }
+  // Add inserts
+  for (const row of (inserts || [])) {
+    if (messageSet.has(String(row.id))) continue;
+    messageSet.add(String(row.id));
+    const div = document.createElement('div');
+    div.className = 'message' + (row.sender_id === myIdentity ? ' mine' : '');
+    div.id = `msg-${row.id}`;
+    const sender = usersOnline.get(row.sender_id)?.username ?? row.sender_id?.slice(0, 8) + '…';
+    const time = new Date(row.sent_at).toLocaleTimeString();
+    div.innerHTML = `<div class="meta">${escapeHtml(sender)} · ${time}</div><div>${escapeHtml(row.text)}</div>`;
+    container.appendChild(div);
+  }
+  container.scrollTop = container.scrollHeight;
+}
+
+function renderUsers(inserts, deletes) {
+  for (const row of (inserts || [])) {
+    usersOnline.set(row.identity, row);
+  }
+  for (const row of (deletes || [])) {
+    usersOnline.delete(row.identity);
+  }
+  const list = document.getElementById('user-list');
+  list.innerHTML = '';
+  for (const user of usersOnline.values()) {
+    const div = document.createElement('div');
+    div.className = 'user';
+    div.innerHTML = `<div class="user-dot"></div>${escapeHtml(user.username)}`;
+    list.appendChild(div);
+  }
+}
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+function enableInput() {
+  document.getElementById('msg-input').disabled = false;
+  document.getElementById('send-btn').disabled = false;
+}
+
+document.getElementById('send-btn').addEventListener('click', sendMessage);
+document.getElementById('msg-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') sendMessage();
+});
+
+function sendMessage() {
+  const input = document.getElementById('msg-input');
+  const text = input.value.trim();
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'call_reducer', reducer: 'send_message', args: [text] }));
+  input.value = '';
+}
+
+// ─── Utils ────────────────────────────────────────────────────────────────────
+function escapeHtml(str) {
+  return String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>
