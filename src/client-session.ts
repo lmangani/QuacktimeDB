@@ -213,6 +213,10 @@ export class ClientSession {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/**
+ * Generate a unique client identity: 16 cryptographically random bytes
+ * encoded as a 32-character lowercase hexadecimal string.
+ */
 function generateIdentity(): string {
   return randomBytes(16).toString('hex');
 }

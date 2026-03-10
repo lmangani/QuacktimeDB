@@ -101,13 +101,13 @@ export class QuackDatabase {
   ): Promise<T[]> {
     if (params.length === 0) {
       const reader = await this.conn.runAndReadAll(sql);
-      return reader.getRowObjects() as unknown as T[];
+      return normalizeBigInts(reader.getRowObjects()) as unknown as T[];
     }
     const stmt = await this.conn.prepare(sql);
     bindParams(stmt, params);
     const reader = await stmt.runAndReadAll();
     stmt.destroySync();
-    return reader.getRowObjects() as unknown as T[];
+    return normalizeBigInts(reader.getRowObjects()) as unknown as T[];
   }
 
   /**
@@ -141,9 +141,13 @@ export class QuackDatabase {
 
   /**
    * Create a table in DuckDB from a TableDefinition, idempotently.
-   * Also records the table in __qt_tables.
+   * Also auto-creates any sequences referenced in column DEFAULT expressions,
+   * and records the table in __qt_tables.
    */
   async registerTable(moduleName: string, def: TableDefinition): Promise<void> {
+    // Auto-create any sequences referenced by column defaults before creating the table
+    await this.ensureSequencesForTable(def);
+
     const columnDefs = this.buildColumnDefs(def);
     const pkClause = this.buildPrimaryKeyClause(def);
     const allDefs = pkClause ? [...columnDefs, pkClause] : columnDefs;
@@ -168,6 +172,27 @@ export class QuackDatabase {
        ON CONFLICT (module_name, table_name) DO NOTHING`,
       [moduleName, def.name],
     );
+  }
+
+  /**
+   * Scan column definitions for nextval('seq_name') references and create
+   * any missing sequences so that table creation never fails due to missing sequences.
+   */
+  private async ensureSequencesForTable(def: TableDefinition): Promise<void> {
+    const seqPattern = /nextval\('([^']+)'\)/gi;
+    const seqNames = new Set<string>();
+
+    for (const col of Object.values(def.columns)) {
+      const src = typeof col === 'string' ? col : (col.default ?? '');
+      let match: RegExpExecArray | null;
+      while ((match = seqPattern.exec(src)) !== null) {
+        seqNames.add(match[1]);
+      }
+    }
+
+    for (const seqName of seqNames) {
+      await this.conn.run(`CREATE SEQUENCE IF NOT EXISTS ${quoteIdent(seqName)}`);
+    }
   }
 
   private buildColumnDefs(def: TableDefinition): string[] {
@@ -285,4 +310,29 @@ function bindParams(stmt: DuckDBPreparedStatement, params: unknown[]): void {
 /** Double-quote a SQL identifier to handle reserved words and special chars. */
 function quoteIdent(name: string): string {
   return '"' + name.replace(/"/g, '""') + '"';
+}
+
+/**
+ * DuckDB returns BIGINT columns as native JS BigInt values, which cannot be
+ * JSON-serialised by default. This helper converts BigInt values in result rows
+ * to Number (when within safe integer range) or String (for very large values),
+ * so that rows can be safely passed to JSON.stringify.
+ */
+function normalizeBigInts(
+  rows: Record<string, unknown>[],
+): Record<string, unknown>[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (typeof v === 'bigint') {
+        out[k] =
+          v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)
+            ? Number(v)
+            : v.toString();
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  });
 }

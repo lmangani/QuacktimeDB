@@ -53,11 +53,22 @@ export class ClientConnection {
 
   /** Opens the connection and waits for the identity handshake. */
   async open(): Promise<void> {
-    // Node ≥21 has globalThis.WebSocket; for older versions the caller must polyfill.
-    const WS =
-      typeof globalThis.WebSocket !== 'undefined'
-        ? globalThis.WebSocket
-        : (await import('ws' as string)).default as unknown as typeof WebSocket;
+    // Node ≥21 ships a built-in WebSocket; older Node / browsers may need a polyfill.
+    // We fall back to the 'ws' npm package when the global is unavailable.
+    let WS: typeof WebSocket;
+    if (typeof globalThis.WebSocket !== 'undefined') {
+      WS = globalThis.WebSocket;
+    } else {
+      try {
+        const wsModule = await import('ws' as string);
+        WS = (wsModule.default ?? wsModule) as unknown as typeof WebSocket;
+      } catch {
+        throw new Error(
+          'No WebSocket implementation found. ' +
+          'On Node.js < 21 please install the "ws" package or upgrade Node.',
+        );
+      }
+    }
 
     this.ws = new WS(this.url) as WebSocket;
 

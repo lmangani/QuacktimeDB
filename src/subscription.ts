@@ -107,7 +107,11 @@ export class SubscriptionManager {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Stable hash for a query string */
+/**
+ * Stable hash for a query string used as a subscription key.
+ * Uses FNV-1a (32-bit) — fast, low-collision, and deterministic,
+ * appropriate for in-memory deduplication of subscription queries.
+ */
 function hashQuery(query: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < query.length; i++) {
