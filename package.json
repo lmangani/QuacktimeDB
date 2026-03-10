@@ -20,15 +20,15 @@
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.0-r.1",
-    "fastify": "^5.2.0",
     "@fastify/websocket": "^11.0.0",
+    "fastify": "^5.2.0",
     "uuid": "^11.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/uuid": "^10.0.0",
-    "typescript": "^5.7.0",
     "tsx": "^4.21.0",
+    "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   }
 }

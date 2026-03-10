@@ -3,9 +3,13 @@ import type { DbClient, TableDefinition, ColumnDefinition } from './types.js';
 
 /**
  * QuackDatabase wraps DuckDB (with optional DuckLake) and provides:
- *  - a parameterised query/run interface (positional $1, $2, … placeholders)
- *  - internal metadata tables for module tracking
- *  - helpers to register user-defined tables from module definitions
+ *  - parameterised query / run helpers  ($1 … $N positional placeholders)
+ *  - lossless JSON-safe row serialisation via getRowObjectsJson()
+ *    (handles BIGINT, TIMESTAMP, INTERVAL, etc. without manual conversion)
+ *  - internal metadata tables for module & identity tracking
+ *  - automatic sequence creation for column DEFAULT nextval('…') expressions
+ *
+ * Reference: https://duckdb.org/docs/stable/clients/nodejs/overview
  */
 export class QuackDatabase {
   private instance!: DuckDBInstance;
@@ -32,13 +36,13 @@ export class QuackDatabase {
   /** Attempt to load the ducklake extension (non-fatal if unavailable). */
   private async tryLoadDuckLake(): Promise<void> {
     try {
-      await this.conn.run('INSTALL ducklake; LOAD ducklake;');
+      await this.conn.run("INSTALL ducklake; LOAD ducklake;");
     } catch {
       // DuckLake extension not yet available in this build — continue without it.
     }
   }
 
-  /** Internal QuacktimeDB metadata tables */
+  /** Internal QuacktimeDB metadata tables. */
   private async createMetaTables(): Promise<void> {
     await this.conn.run(`
       CREATE TABLE IF NOT EXISTS __qt_modules (
@@ -89,11 +93,13 @@ export class QuackDatabase {
     `);
   }
 
-  // ─── Public query/run helpers ─────────────────────────────────────────────
+  // ─── Public query / run helpers ───────────────────────────────────────────
 
   /**
-   * Execute a parameterised SELECT query and return rows as plain objects.
-   * Use $1, $2, … positional placeholders in the SQL string.
+   * Execute a parameterised SELECT and return rows as JSON-safe plain objects.
+   * Uses getRowObjectsJson() which converts BIGINT → string, TIMESTAMP → string,
+   * etc., so results can always be passed to JSON.stringify without conversion.
+   * Placeholders: positional $1, $2, …
    */
   async query<T = Record<string, unknown>>(
     sql: string,
@@ -101,18 +107,18 @@ export class QuackDatabase {
   ): Promise<T[]> {
     if (params.length === 0) {
       const reader = await this.conn.runAndReadAll(sql);
-      return normalizeBigInts(reader.getRowObjects()) as unknown as T[];
+      return reader.getRowObjectsJson() as unknown as T[];
     }
     const stmt = await this.conn.prepare(sql);
     bindParams(stmt, params);
     const reader = await stmt.runAndReadAll();
     stmt.destroySync();
-    return normalizeBigInts(reader.getRowObjects()) as unknown as T[];
+    return reader.getRowObjectsJson() as unknown as T[];
   }
 
   /**
-   * Execute a parameterised DML/DDL statement.
-   * Use $1, $2, … positional placeholders in the SQL string.
+   * Execute a parameterised DML / DDL statement.
+   * Placeholders: positional $1, $2, …
    */
   async run(sql: string, params: unknown[] = []): Promise<void> {
     if (params.length === 0) {
@@ -141,11 +147,11 @@ export class QuackDatabase {
 
   /**
    * Create a table in DuckDB from a TableDefinition, idempotently.
-   * Also auto-creates any sequences referenced in column DEFAULT expressions,
-   * and records the table in __qt_tables.
+   * Auto-creates any sequences referenced in DEFAULT nextval('…') expressions
+   * before creating the table, and records the table in __qt_tables.
    */
   async registerTable(moduleName: string, def: TableDefinition): Promise<void> {
-    // Auto-create any sequences referenced by column defaults before creating the table
+    // Auto-create sequences referenced by column defaults
     await this.ensureSequencesForTable(def);
 
     const columnDefs = this.buildColumnDefs(def);
@@ -175,8 +181,9 @@ export class QuackDatabase {
   }
 
   /**
-   * Scan column definitions for nextval('seq_name') references and create
-   * any missing sequences so that table creation never fails due to missing sequences.
+   * Scan column definitions for nextval('seq_name') references and
+   * CREATE SEQUENCE IF NOT EXISTS for each one found.
+   * DuckDB requires sequences to exist before they are referenced in DEFAULT clauses.
    */
   private async ensureSequencesForTable(def: TableDefinition): Promise<void> {
     const seqPattern = /nextval\('([^']+)'\)/gi;
@@ -293,7 +300,9 @@ export class QuackDatabase {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
- * Bind an array of JS values to a prepared statement using positional ($1, $2, …) params.
+ * Bind an array of JS values to a prepared statement using positional
+ * $1, $2, … params via bindValue (type-inferred).
+ * null / undefined values use bindNull.
  */
 function bindParams(stmt: DuckDBPreparedStatement, params: unknown[]): void {
   for (let i = 0; i < params.length; i++) {
@@ -310,29 +319,4 @@ function bindParams(stmt: DuckDBPreparedStatement, params: unknown[]): void {
 /** Double-quote a SQL identifier to handle reserved words and special chars. */
 function quoteIdent(name: string): string {
   return '"' + name.replace(/"/g, '""') + '"';
-}
-
-/**
- * DuckDB returns BIGINT columns as native JS BigInt values, which cannot be
- * JSON-serialised by default. This helper converts BigInt values in result rows
- * to Number (when within safe integer range) or String (for very large values),
- * so that rows can be safely passed to JSON.stringify.
- */
-function normalizeBigInts(
-  rows: Record<string, unknown>[],
-): Record<string, unknown>[] {
-  return rows.map((row) => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row)) {
-      if (typeof v === 'bigint') {
-        out[k] =
-          v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)
-            ? Number(v)
-            : v.toString();
-      } else {
-        out[k] = v;
-      }
-    }
-    return out;
-  });
 }

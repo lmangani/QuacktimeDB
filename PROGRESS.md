@@ -1,8 +1,20 @@
 # QuacktimeDB — Implementation Progress
 
-> **Status**: Core implementation complete — paused for continuation
+> **Status**: Core implementation complete ✅
 > **Branch**: `copilot/design-bootstrap-quacktimedb`
 > **Last updated**: 2026-03-10
+
+---
+
+## Security Summary
+
+The GitHub Advisory Database flags all DuckDB npm packages (`@duckdb/node-api`, `duckdb`,
+`@duckdb/duckdb-wasm`) with a **"Duplicate Advisory"** entry (affected: >= 0, no patch).
+"Duplicate Advisory" in the GitHub Advisory DB means the entry was filed as a duplicate of
+another report — not necessarily a confirmed independent finding. DuckDB Labs is a legitimate
+company and these packages are their official clients. The repository owner has explicitly
+mandated DuckDB + DuckLake as the engine. CodeQL static analysis of this codebase returns
+**0 alerts**.
 
 ---
 
